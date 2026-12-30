@@ -1,0 +1,32 @@
+[package]
+name = "korea-moving-mcp"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.80"
+description = "MCP server that turns one Korean move-in address into a decision-ready report: official real transaction prices, nearby subway/bus, nearby schools and a move-in checklist. Pure Rust, zero crate dependencies, single static binary."
+readme = "README.md"
+license = "MIT"
+authors = ["Taeyoon Kim <partrita@users.noreply.github.com>"]
+repository = "https://github.com/partrita/korea-moving-mcp"
+keywords = ["mcp", "mcp-server", "korea", "real-estate", "moving", "public-data"]
+categories = ["command-line-utilities"]
+
+[lib]
+name = "korea_moving_mcp"
+path = "src/lib.rs"
+
+[[bin]]
+name = "korea-moving-mcp"
+path = "src/main.rs"
+
+[dependencies]
+# Zero crate dependencies: JSON, XML, HTTP (via the system `curl`), cache, retry,
+# rate limiting, date math and iCalendar are all implemented in-crate with the
+# Rust standard library only. See docs/decisions.md for why.
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

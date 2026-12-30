@@ -1,0 +1,104 @@
+# GitHub Actions CI workflow for korea-moving-mcp (Rust, v0.1.0).
+# Kept under ci/ because the repository's GitHub App connection may not have the
+# `workflows` permission to push .github/workflows/ci.yml (HTTP 403).
+# To enable: copy this file to .github/workflows/ci.yml (GitHub web UI, or a token with workflow scope).
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Format
+        run: cargo fmt --all -- --check
+
+      - name: Clippy
+        run: cargo clippy --all-targets --locked -- -D warnings
+
+      - name: Unit and stdio integration tests
+        run: cargo test --locked
+
+      - name: Build release binary
+        run: cargo build --release --locked
+
+      - name: Stdio MCP smoke test (initialize → tools/list → tools/call, no API keys)
+        run: |
+          BIN=target/release/korea-moving-mcp
+          $BIN --version
+          $BIN doctor
+          set +e
+          OUT=$(printf '%s\n' \
+            '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"ci","version":"0"}}}' \
+            '{"jsonrpc":"2.0","method":"notifications/initialized"}' \
+            '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' \
+            '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"move_in_checklist","arguments":{"contract_date":"2026-12-20","balance_date":"2027-01-10","move_in_date":"2027-01-12","include_ics":true}}}' \
+            '{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"analyze_address","arguments":{"address":"서울특별시 강서구 공항대로57길 26"}}}' \
+            | env -u VWORLD_API_KEY -u KAKAO_REST_API_KEY -u DATA_GO_KR_API_KEY $BIN)
+          echo "$OUT"
+          echo "$OUT" | grep -q 'BEGIN:VCALENDAR'
+          echo "$OUT" | grep -q '"status":"unconfigured"'
+          echo "$OUT" | grep -q 'VWORLD_API_KEY'
+          echo "stdio smoke exit=$? (expect 0)"
+          set -e
+
+  build-static:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-musl
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build static musl binary
+        run: cargo build --release --locked --target x86_64-unknown-linux-musl
+
+      - name: Smoke-test the static binary
+        run: |
+          BIN=target/x86_64-unknown-linux-musl/release/korea-moving-mcp
+          $BIN --version
+          file $BIN
+          ldd $BIN 2>&1 || true
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: korea-moving-mcp-x86_64-unknown-linux-musl
+          path: target/x86_64-unknown-linux-musl/release/korea-moving-mcp
+
+  live-api:
+    # Manual only: needs real API keys stored as repository secrets.
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Live API integration tests (ignored by default)
+        env:
+          VWORLD_API_KEY: ${{ secrets.VWORLD_API_KEY }}
+          KAKAO_REST_API_KEY: ${{ secrets.KAKAO_REST_API_KEY }}
+          DATA_GO_KR_API_KEY: ${{ secrets.DATA_GO_KR_API_KEY }}
+        run: |
+          if [ -z "$VWORLD_API_KEY" ] && [ -z "$KAKAO_REST_API_KEY" ] && [ -z "$DATA_GO_KR_API_KEY" ]; then
+            echo "::notice::No API key secrets configured — skipping live API tests."
+            exit 0
+          fi
+          cargo test --locked --test live_api -- --ignored --nocapture

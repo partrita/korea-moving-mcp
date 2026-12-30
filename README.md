@@ -1,124 +1,335 @@
 # korea-moving-mcp
 
-이사할 집 주소만 넣으면 실거래가, 교통, 학군등을 정리
+**이사할 집 주소 하나로 실거래가·전세가율, 반경 내 지하철·버스, 인근 초·중·고, 이사 체크리스트까지 정리해 주는 한국 이사 의사결정 MCP 서버** — 순수 Rust, 의존성 0개, 정적 단일 바이너리.
 
-Rust를 핵심으로 하고 Python은 보조로 쓰는 구조로 프롬프트를 고쳤습니다. 공식 Rust SDK `rmcp`는 MCP 문서에서 Tier 1 SDK로 분류되어 있고, crates.io 최신 버전은 3.17.1입니다. `cargo add rmcp --features server`로 설치하며, `#[tool]` 매크로로 도구를 정의할 수 있습니다. [modelcontextprotocol](https://modelcontextprotocol.io/llms-full.txt)
+[![Rust](https://img.shields.io/badge/Rust-1.80%2B-black?logo=rust)](Cargo.toml) [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE) [![MCP](https://img.shields.io/badge/MCP-stdio%20JSON--RPC%202.0-6f42c1)](docs/tools.md)
 
-## 언어 역할 분담
+> 🎬 **데모 GIF 자리 (placeholder)** — MCP 클라이언트에서 `analyze_address`를 호출해 리포트가 나오는 화면을 GIF로 올릴 자리입니다.
+> `move_in_checklist`는 API 키 없이도 바로 동작하니, 아래 설치 명령 후 클라이언트에서 "2026-12-20 계약, 2027-01-10 잔금, 2027-01-12 전입이면 이사 체크리스트 만들어줘"로 먼저 확인해 보세요.
 
-- **Rust (핵심 서버)**: MCP 서버, 공공 API 어댑터, 캐시·재시도·호출 제한, 리포트 생성을 맡습니다. 단일 바이너리로 배포할 수 있습니다.
-- **Python (보조)**: 한국어 텍스트와 문서 처리 쪽을 맡습니다. 예를 들어 계약서 텍스트 전처리나 HWP 파싱 같은 작업입니다. Rust 서버가 서브프로세스나 별도 MCP로 호출합니다.
+## 무엇을 해 주나
 
-Python을 어디까지 쓸지는 사용자 결정에 맡겼습니다. 이사 리포트 핵심 기능(`analyze_address`, `check_lease_risk`, `move_in_checklist`)은 Rust만으로 충분합니다. Python은 계약서 점검 같은 선택 기능에만 두는 것을 권합니다. 두 언어를 섞으면 설치와 배포가 복잡해지기 때문입니다.
+| 도구 | 하는 일 | API 키 |
+|---|---|---|
+| `analyze_address` | 주소 → 법정동코드 → **최근 12개월 실거래가**(건수·중위값·최저·최고·평형별·전세가율) + **반경 1km 지하철역** + **반경 500m 버스정류장** + **반경 1.5km 초·중·고**를 병렬 조회해 마크다운 리포트 + 구조화 JSON으로 | 필요 |
+| `check_lease_risk` | 보증금 ÷ 최근 매매 중위가격 = **전세가율**, 선순위 채권액(직접 입력)을 더한 **깡통 가능성**, 위험 신호 목록, **직접 확인 항목 8가지**(등기부등본은 조회하지 않음), 면책 고지 | 필요 |
+| `move_in_checklist` | 계약일·잔금일·전입일 → 날짜순 할 일과 법정 기한(임대차 신고 30일, 확정일자, **전입신고 14일**, 자동차 변경등록 30일, 소유권 이전등기 60일 …) + 공식 근거 링크 + 선택적 **iCalendar(.ics)** | **불필요** |
+| `review_contract_clauses` | 법령 MCP·Python 보조 미연결 → **`status: "disabled"`와 사유·연결 방법**을 정직하게 안내 + 참고용 위험 키워드 사전 점검(법률 자문 아님) | 불필요 |
 
-````markdown
-# 역할
-너는 시니어 Rust 개발자이자 MCP 서버 설계자다. 아래 명세대로 오픈소스 MCP 서버를 처음부터 구현한다. 핵심 서버는 Rust로, 보조 기능은 필요한 경우에만 Python으로 만든다.
+차별화 원칙(원안 그대로): 실거래가 API를 감싸는 단순 래퍼가 아니라 **"이사 질문 하나"에 답하는 시나리오 단위 도구 4개**만 둡니다. 모든 수치에 출처(기관·API)와 기준 시점을 붙이고, 조회 실패·키 미설정은 "없음"이 아니라 **"조회하지 못함(사유 + 키 발급·설정 방법)"** 으로 표시합니다.
 
-# 프로젝트 개요
-- 이름(가칭): korea-moving-mcp
-- 한 줄 설명: 이사할 집 주소만 넣으면 실거래가·지하철·학군을 AI가 정리해 주는 MCP 서버
-- 목표: 개별 데이터 조회 도구를 늘리는 것이 아니라, "이사 의사결정 질문 하나"에 답하는 시나리오 단위 도구를 만든다.
-- 대상 사용자: 이사할 집을 알아보는 일반인. 클라이언트는 Claude Desktop, Claude Code, Cursor 등 MCP 클라이언트다.
+## 설치 (복사해서 붙여넣기)
 
-# 언어·기술 스택
-## Rust (핵심, 기본 선택)
-- MCP 서버 전체를 Rust로 구현한다: MCP 서버, 공공 API 어댑터, 캐시, 재시도, 리포트 생성, 체크리스트 일정 계산.
-- MCP SDK: 공식 `rmcp` 크레이트(`cargo add rmcp --features server`), `#[tool]` 매크로 사용, 전송은 stdio를 기본으로 한다. 구현 전에 최신 rmcp 문서(docs.rs/rmcp)와 예제를 확인하고, 문서와 다른 API는 추측하지 않는다.
-- 런타임/라이브러리 후보: tokio, reqwest(rustls), serde/serde_json, schemars(입력 스키마), thiserror, tracing, moka 또는 유사 캐시 크레이트, governor(호출 제한). 선택 이유를 docs/decisions.md에 기록한다.
-- 배포: 크로스 플랫폼 단일 바이너리(Linux/macOS/Windows). GitHub Releases에 빌드 산출물을 올리고(cargo-dist 등 검토), `cargo install korea-moving-mcp`도 지원한다. 가능하면 npm 래퍼 패키지로 `npx korea-moving-mcp`도 지원하는 방안을 조사해 제안한다.
+### 1) 미리 빌드된 정적 바이너리 (Linux x86_64, musl)
 
-## Python (보조, 필요한 경우에만)
-- Rust로 구현하기 비효율적인 한국어 텍스트·문서 처리 기능에만 사용한다. 예: 계약서 텍스트 전처리, HWP/HWPX 파싱.
-- Python 부분은 별도 디렉터리(python/)에 두고, uv로 관리하며 `uvx`로 실행할 수 있는 독립 패키지로 만든다.
-- Rust 서버와는 서브프로세스(stdio) 또는 별도 MCP 서버로 연결한다. Python이 없어도 핵심 도구는 모두 동작해야 한다(Python 의존 도구는 비활성 상태와 이유를 안내).
-- PyO3/maturin 바인딩은 꼭 필요한 경우가 아니면 쓰지 않는다. 쓰려면 이유를 먼저 제안한다.
+```bash
+curl -L -o korea-moving-mcp https://github.com/partrita/korea-moving-mcp/releases/download/v0.1.0/korea-moving-mcp-x86_64-unknown-linux-musl
+chmod +x korea-moving-mcp && sudo mv korea-moving-mcp /usr/local/bin/
+korea-moving-mcp --version   # korea-moving-mcp 0.1.0
+```
 
-# 차별화 원칙 (반드시 지킬 것)
-1. 실거래가 조회 MCP 서버는 이미 많다. 실거래가 API를 감싸는 단순 래퍼를 만들지 않는다.
-2. 도구 개수를 늘리지 않는다. 핵심 도구는 3~5개로 제한한다.
-3. 각 도구는 "주소 입력 → 정리된 리포트(마크다운 + 구조화 JSON)"를 반환한다.
-4. 모든 수치에는 출처(기관·API명)와 기준 시점을 함께 표기한다.
-5. 데이터가 없거나 조회에 실패하면 "없음"이 아니라 "조회하지 못함(사유)"으로 명시한다. 빈 결과를 정상 결과처럼 포장하지 않는다.
+### 2) 소스에서 빌드 (Rust 1.80+)
 
-# 데이터 소스 제약
-- 공식 공개 API만 사용한다(공공데이터포털 data.go.kr의 국토교통부 실거래가, 지오코딩은 V-World 등 공식 API).
-- 네이버 부동산 등의 비공식 내부 API, 크롤링, 약관 위반 소지가 있는 방식은 쓰지 않는다.
-- 사용자의 API 키는 환경변수로 받는다(예: DATA_GO_KR_API_KEY). 키를 저장소에 포함하지 않는다.
-- 각 소스의 호출 제한과 이용약관을 README에 정리하고, 같은 주소·같은 달 결과는 캐싱한다.
-- 학군·지하철처럼 소스가 불확실한 항목은 후보 2~3개를 비교한 뒤 선택 이유를 docs/data-sources.md에 기록한다.
+```bash
+git clone https://github.com/partrita/korea-moving-mcp.git
+cd korea-moving-mcp
+cargo build --release          # 의존성 0개 — 몇 초면 끝납니다
+./target/release/korea-moving-mcp --version
+# 정적(static musl) 바이너리:
+cargo build --release --target x86_64-unknown-linux-musl
+```
 
-# 도구 명세
-1. `analyze_address`
-   - 입력: address(도로명 또는 지번), 선택: housing_type(아파트/빌라/오피스텔), deal_type(매매/전세/월세)
-   - 처리: 지오코딩 → 법정동코드 확보 → 아래 세 가지를 tokio로 병렬 조회해 하나의 리포트로 합친다.
-     - 최근 12개월 실거래가(건수, 중위값, 최저·최고, 평형별 구분)와 전세가율
-     - 반경 내 지하철역·버스 정류장(도보 거리, 노선)
-     - 배정 학구 또는 인근 초·중·고 목록(학교명, 거리)
-   - 일부 소스가 실패해도 나머지를 반환한다(status: ok/partial/failed).
-   - 출력: 마크다운 요약 + JSON, 각 항목에 source, as_of, status.
+### 3) cargo install
 
-2. `check_lease_risk`
-   - 입력: address, deposit(보증금), 선택: 선순위 채권 정보(사용자가 직접 입력)
-   - 처리: 전세가율(보증금 ÷ 최근 매매 시세) 계산, 위험 신호 목록 생성
-   - 등기부등본 조회는 하지 않는다. 근저당 등은 "사용자가 직접 확인해야 할 항목"으로 안내만 한다.
-   - "참고용이며 법률·재정 판단을 대체하지 않는다"는 고지를 포함한다.
+```bash
+cargo install --git https://github.com/partrita/korea-moving-mcp
+```
 
-3. `move_in_checklist`
-   - 입력: contract_date, balance_date, move_in_date, region
-   - 처리: 날짜 기준으로 할 일과 기한을 자동 생성(확정일자, 전입신고, 주소 변경 대상: 운전면허, 은행, 카드, 보험 등)
-   - 기한과 절차는 정부24 등 공식 안내를 근거로 하고 근거 링크를 제공한다.
-   - 출력: 날짜순 체크리스트(마크다운) + 선택적으로 iCalendar(.ics) 텍스트
+환경 점검: `korea-moving-mcp doctor` — 어떤 API 키가 설정됐는지(값은 출력하지 않음)와 `curl` 사용 가능 여부를 보여 줍니다.
 
-4. (선택, Python 보조) `review_contract_clauses`
-   - 입력: 계약서 텍스트
-   - 처리: 공식 법령 MCP(https://www.law.go.kr/lawmcp)를 호출해 관련 조문을 연결하고 주의할 조항을 표시한다.
-   - 호출이 불가능하거나 Python 환경이 없으면 비활성화하고 사유를 안내한다.
+> HTTP 요청은 시스템 `curl`로 나갑니다(macOS·주요 Linux·Windows 10+ 기본 포함). 다른 경로라면 `KOREA_MOVING_CURL_BIN`으로 지정하세요.
 
-# 코드 품질 요구사항
-- `cargo clippy -- -D warnings`, `cargo fmt --check` 통과.
-- 외부 API 호출은 trait로 추상화한 어댑터에 두고, 테스트에서는 목(mock)으로 교체한다. HTTP 목킹에는 wiremock 등을 검토한다.
-- 단위 테스트와, 실제 API 키가 있을 때만 도는 통합 테스트(`#[ignore]` 또는 feature flag)를 분리한다.
-- 에러는 thiserror로 정의하고, 사용자에게는 원인과 해결 방법이 담긴 한국어 메시지를 반환한다.
-- 타임아웃, 지수 백오프 재시도, 호출 제한을 모든 어댑터에 적용한다.
-- GitHub Actions: fmt, clippy, test, 릴리스 빌드(멀티 플랫폼).
-- 라이선스: MIT.
+## API 키 발급 — 단계별 안내
 
-# 저장소 구조(제안)
+필요한 키는 최대 3개입니다. **하나만 있어도 그 소스만 동작**하고, 나머지 섹션은 `unconfigured`로 사유와 함께 표시됩니다.
+
+### ① `VWORLD_API_KEY` — 주소→좌표·시군구 코드 (국토교통부 V-World)
+
+1. https://www.vworld.kr 접속 → 회원가입·로그인
+2. 상단 **오픈API** → **인증키 발급**(https://www.vworld.kr/v4po_openapi_s001.do) → 사용 용도(개발) 입력 → 발급
+3. 발급된 키를 `VWORLD_API_KEY`에 설정 (Geocoder 2.0, 일 40,000건, 실시간 사용·저장 금지)
+
+### ② `KAKAO_REST_API_KEY` — 지하철역·학교 카테고리 검색, 주소 검색 보강
+
+1. https://developers.kakao.com 로그인 → **내 애플리케이션** → 애플리케이션 추가
+2. **앱 키** 화면의 **REST API 키** 복사 → `KAKAO_REST_API_KEY`
+3. (선택) **카카오맵** 사용 설정을 켜면 로컬 API(주소·카테고리 검색)를 쓸 수 있습니다. 무료 쿼터: 주소→좌표 10만/일, 카테고리 검색 10만/일, 전체 월 300만 건
+
+### ③ `DATA_GO_KR_API_KEY` — 국토교통부 실거래가, TAGO 버스정류소, 학교 위치 표준데이터
+
+1. https://www.data.go.kr 회원가입·로그인 → **마이페이지 → 활용신청 현황**
+2. 아래 API를 각각 검색해 **활용신청**(자동승인, 개발계정 10,000건/일):
+   - 국토교통부_아파트 매매 실거래가 상세 자료 (`RTMSDataSvcAptTradeDev`) · 아파트 매매 실거래가 자료(`RTMSDataSvcAptTrade`, 폴백용)
+   - 국토교통부_아파트 전월세 실거래가 자료 (`RTMSDataSvcAptRent`)
+   - 국토교통부_연립다세대 매매 실거래가 자료 (`RTMSDataSvcRHTrade2`) · 연립다세대 전월세 실거래가 자료 (`RTMSDataSvcRHRent`)
+   - 국토교통부_오피스텔 매매 실거래가 자료 (`RTMSDataSvcOffiTrade`) · 오피스텔 전월세 실거래가 자료 (`RTMSDataSvcOffiRent`)
+   - 국토교통부_(TAGO)_버스정류소정보 (`BusSttnInfo`)
+   - 전국초중등학교위치표준데이터 (`tn_pubr_public_elesch_mskul_lc_api` — Kakao 키가 없을 때 학교 조회에 사용)
+3. 마이페이지에서 **일반 인증키(Encoding 또는 Decoding)** 를 복사 → `DATA_GO_KR_API_KEY` (둘 다 그대로 넣으면 됩니다)
+4. 승인 직후 게이트웨이 반영에 수 분~수 시간 걸릴 수 있습니다. 그동안은 403/코드 30으로 실패하며, 리포트에는 "조회하지 못함"으로 표시됩니다
+
+### 환경변수 정리
+
+| 변수 | 필수 | 설명 |
+|---|---|---|
+| `VWORLD_API_KEY` | 권장 | V-World Geocoder 2.0 |
+| `KAKAO_REST_API_KEY` | 권장 | 지하철역·학교 카테고리 검색, V-World 결과의 법정동명 보강 |
+| `DATA_GO_KR_API_KEY` | 권장 | 실거래가·버스정류장·학교 표준데이터 |
+| `KOREA_MOVING_HTTP_TIMEOUT_SECS` | | HTTP 타임아웃 초 (기본 20) |
+| `KOREA_MOVING_HTTP_RETRIES` | | 재시도 횟수 (기본 2) |
+| `KOREA_MOVING_MIN_INTERVAL_MS` | | 호출 최소 간격 ms (기본 80) |
+| `KOREA_MOVING_CACHE_TTL_SECS` | | 캐시 TTL 초 (기본 43200 = 12시간) |
+| `KOREA_MOVING_CURL_BIN` | | curl 실행 파일 경로 (기본 `curl`) |
+
+키는 환경변수에서만 읽고 로그·리포트·오류 메시지에 출력하지 않습니다.
+
+## MCP 클라이언트 설정
+
+### Claude Desktop (`claude_desktop_config.json`)
+
+```json
+{
+  "mcpServers": {
+    "korea-moving": {
+      "command": "/usr/local/bin/korea-moving-mcp",
+      "args": [],
+      "env": {
+        "VWORLD_API_KEY": "발급받은-키",
+        "KAKAO_REST_API_KEY": "발급받은-키",
+        "DATA_GO_KR_API_KEY": "발급받은-키"
+      }
+    }
+  }
+}
+```
+
+- macOS: `~/Library/Application Support/Claude/claude_desktop_config.json`
+- Windows: `%APPDATA%\Claude\claude_desktop_config.json`
+
+### Claude Code
+
+```bash
+claude mcp add korea-moving -e VWORLD_API_KEY=... -e KAKAO_REST_API_KEY=... -e DATA_GO_KR_API_KEY=... -- /usr/local/bin/korea-moving-mcp
+# 또는 프로젝트의 .mcp.json
+```
+
+### Cursor (`.cursor/mcp.json`)
+
+```json
+{
+  "mcpServers": {
+    "korea-moving": {
+      "command": "/usr/local/bin/korea-moving-mcp",
+      "env": {
+        "VWORLD_API_KEY": "발급받은-키",
+        "KAKAO_REST_API_KEY": "발급받은-키",
+        "DATA_GO_KR_API_KEY": "발급받은-키"
+      }
+    }
+  }
+}
+```
+
+## 사용 예시 질문 3개와 실제 실행 출력
+
+아래 출력은 2026-12-31에 **릴리스 바이너리를 stdio 파이프로 실제 실행**해 받은 응답 그대로입니다(`printf … | korea-moving-mcp`). 이 저장소를 만든 환경에는 API 키가 없어, 키가 필요한 두 질문은 **키 없는 환경에서의 실제 출력**(정직한 `unconfigured` 안내)입니다. 키를 넣으면 같은 형식으로 수치가 채워집니다 — 전체 스키마는 [docs/tools.md](docs/tools.md).
+
+### 질문 1 — "2026-12-20 계약, 2027-01-10 잔금, 2027-01-12 전입이면 이사 체크리스트 만들어줘 (캘린더용 .ics도)"
+
+`move_in_checklist {contract_date:"2026-12-20", balance_date:"2027-01-10", move_in_date:"2027-01-12", region:"서울 강서구", include_ics:true}` — **키 없이 실행한 실제 응답**:
+
+```markdown
+# 이사 체크리스트 — 2026-12-20 계약 · 2027-01-10 잔금 · 2027-01-12 전입
+
+- 생성 시각: 2026-12-31T08:09:14+09:00 · 기준일: 2026-12-31
+- 계약일: 2026-12-20 (일) · 잔금일: 2027-01-10 (일) · 전입일: 2027-01-12 (화)
+- 지역: 서울 강서구
+- 외부 API 키 없이 동작하는 도구입니다.
+
+## 일정 요약 (날짜순) [ok · 정상]
+| 할 일 날짜 | 기한 | 할 일 | 분류 |
+|---|---|---|---|
+| 2026-12-20 (일) | - | 계약금 지급 · 계약서·특약 확인 | 계약 |
+| 2026-12-20 (일) | 2027-01-19 (화) | 주택임대차 계약 신고 (계약 체결일부터 30일 이내) | 신고 |
+| 2026-12-20 (일) | - | 전세보증금 반환보증 가입 가능 여부 확인 (전세인 경우) | 금융 |
+| 2027-01-10 (일) | - | 잔금 지급 · 열쇠 인수 · 공과금 정산 | 이사 |
+| 2027-01-10 (일) | - | 확정일자 받기 (임대차) | 신고 |
+| 2027-01-10 (일) | 2027-03-11 (목) | 소유권 이전 등기 신청 (매매 계약인 경우 · 잔금일부터 60일 이내) | 계약 |
+| 2027-01-12 (화) | 2027-01-26 (화) | 전입신고 (전입한 날부터 14일 이내) | 신고 |
+| 2027-01-12 (화) | - | 주소 일괄변경 (금융·카드·보험·통신) | 주소변경 |
+| 2027-01-12 (화) | - | 운전면허증 주소 변경 | 주소변경 |
+| 2027-01-12 (화) | - | 건강보험·국민연금 주소 변경 확인 | 주소변경 |
+| 2027-01-12 (화) | 2027-02-11 (목) | 자동차 변경등록(사용본거지) — 다른 시·도로 전입한 경우 30일 이내 | 자동차 |
+| 2027-01-12 (화) | - | 어린이집·학교 전학·배정 신청 (취학 아동이 있는 경우) | 교육 |
+
+## 상세 [ok · 정상]
+### 2026-12-20 (일) · 계약금 지급 · 계약서·특약 확인
+
+- 분류: 계약
+- 공식 안내: https://www.iros.go.kr
+- 계약 전 등기부등본으로 근저당권·가압류·신탁등기와 소유자 확인
+…
+```
+
+두 번째 `content` 블록(`structuredContent.ics`)의 실제 첫 부분:
+
+```ics
+BEGIN:VCALENDAR
+VERSION:2.0
+PRODID:-//korea-moving-mcp//korea-moving-mcp 0.1.0//KO
+CALSCALE:GREGORIAN
+METHOD:PUBLISH
+X-WR-CALNAME:이사 체크리스트 (2026-12-20 계약 · 2027-01-12 전입)
+BEGIN:VEVENT
+UID:20261220-contract-signing@korea-moving-mcp
+DTSTAMP:20261230T230914Z
+DTSTART;VALUE=DATE:20261220
+DTEND;VALUE=DATE:20261221
+SUMMARY:계약금 지급 · 계약서·특약 확인
+…
+```
+
+### 질문 2 — "서울 강서구 공항대로57길 26 이사 가려는데 실거래가·교통·학군 정리해줘"
+
+`analyze_address {address:"서울특별시 강서구 공항대로57길 26"}` — **API 키 없이 실행한 실제 응답**:
+
+```markdown
+# 이사 분석 리포트 — 서울특별시 강서구 공항대로57길 26
+
+- 생성 시각: 2026-12-31T08:09:14+09:00
+- 조회 기준일: 2026-12-31
+- 종합 상태: **unconfigured**
+
+## 주소·위치 [unconfigured · 미설정(키 없음)]
+> 조회하지 못함 — 지오코딩(V-World 또는 Kakao) API 키가 설정되지 않았습니다. 환경변수 VWORLD_API_KEY (또는 KAKAO_REST_API_KEY)에 키를 넣어 주세요. 발급: https://www.vworld.kr/v4po_openapi_s001.do
+
+- 이 주소의 좌표·법정동코드를 확보하지 못해 실거래가·교통·학군 조회를 진행하지 않았습니다.
+- 확인 방법: 도로명 주소와 건물번호를 함께 넣어 다시 시도해 보세요(예: `서울특별시 강서구 공항대로57길 26`).
+
+## 면책
+
+이 리포트는 공식 공개 API(국토교통부 실거래가, V-World/Kakao 주소, Kakao/TAGO 교통, 교육부 학교위치)의 공개 자료를 정리한 참고 자료입니다. …
+```
+
+키를 넣으면 이 응답의 `structuredContent`는 `location` · `deals`(매매·전월세 통계, 평형별 표, 전세가율) · `transit`(지하철역·버스정류장) · `schools`가 각각 `{status, source, as_of}`와 함께 채워집니다. 마크다운 예:
+
+```markdown
+## 실거래가 — 아파트 · 최근 12개월(202601~202612 ) [ok · 정상]
+- 출처: 국토교통부 · 아파트 매매 실거래가 상세자료 (공공데이터포털 data.go.kr, RTMSDataSvcAptTradeDev) / …
+- 조회 범위: 법정동코드 앞 5자리(LAWD_CD) `11500` · 법정동 등촌동 · 통화: 원(JSON) / 만원 단위 거래금액 환산
+
+#### 매매 — 동 단위(법정동 등촌동)
+| 구분 | 건수 | 중위값 | 최저 | 최고 |
+|---|---:|---:|---:|---:|
+| 전체 | …건 | …억 …만원 | … | … |
+```
+
+### 질문 3 — "보증금 2억 5천만원인데 깡통전세 위험 있어?"
+
+`check_lease_risk {address:"서울특별시 강서구 공항대로57길 26", deposit:250000000}` — **API 키 없이 실행한 실제 응답**:
+
+```markdown
+# 전세 위험 점검 — 서울특별시 강서구 공항대로57길 26
+
+- 생성 시각: 2026-12-31T08:09:14+09:00 · 조회 기준일: 2026-12-31
+- 종합 상태: **failed** · 위험 수준: **판단 불가(시세 없음)**
+
+## 입력 [ok · 정상]
+- 주소: 서울특별시 강서구 공항대로57길 26
+- 보증금: 2억 5,000만원 (250,000,000원)
+- 선순위 채권액(사용자 입력): 입력되지 않음
+- 주택 유형: 아파트
+
+## 전세가율 계산 [failed · 조회 실패]
+
+> **전세가율을 계산하지 못했습니다(조회하지 못함).**
+> - 사유: 조회하지 못함 — 지오코딩(V-World 또는 Kakao) API 키가 설정되지 않았습니다. 환경변수 VWORLD_API_KEY (또는 KAKAO_REST_API_KEY)에 키를 넣어 주세요. 발급: https://www.vworld.kr/v4po_openapi_s001.do
+
+## 위험 신호 [ok · 정상]
+- **[높음] 주소를 확인하지 못해 시세를 조회하지 못했습니다** — …
+- **[참고] 등기부등본은 조회하지 않았습니다** — 근저당권·가압류·신탁등기, 실제 소유자, 선순위 임차인은 공개 API로 확인할 수 없어 직접 확인해야 합니다. …
+
+## 직접 확인 항목 (등기부등본·공적 장부는 조회하지 않음) [ok · 정상]
+| 항목 | 확인 내용 | 방법 |
+|---|---|---|
+| 등기부등본 열람(근저당·가압류·신탁) | 을구의 근저당권·가압류·압류, 갑구의 소유자 변동과 신탁등기 여부를 확인합니다. | 대법원 인터넷등기소에서 열람·발급하거나 주민센터에서 발급 · https://www.iros.go.kr |
+…
+
+## 면책
+
+이 리포트는 공개 실거래가 통계에 기반한 참고용 자료이며 법률·재정 판단을 대체하지 않습니다. 등기부등본 등 공적 장부는 조회하지 않았습니다. …
+```
+
+키가 있으면 `jeonse_ratio_pct`, `market_price_won`, `risk_level`, `signals`(전세가율·깡통 가능성·표본 부족 등)가 채워집니다.
+
+## 아키텍처
+
 ```
 korea-moving-mcp/
-├── Cargo.toml
+├── Cargo.toml            # 의존성 0개 (std만)
 ├── src/
-│   ├── main.rs            # rmcp 서버 진입점
-│   ├── tools/             # analyze_address.rs, lease_risk.rs, checklist.rs
-│   ├── adapters/          # molit.rs, geocode.rs, transit.rs, school.rs
-│   ├── report/            # 마크다운·JSON 포맷터
-│   └── util/              # cache.rs, retry.rs, ratelimit.rs
-├── python/                # (선택) 문서·텍스트 처리 보조 패키지, uv 관리
-├── docs/
-│   ├── data-sources.md
-│   ├── decisions.md
-│   └── tools.md
+│   ├── main.rs           # CLI 진입점 (serve 기본 · doctor · version · help)
+│   ├── mcp.rs            # MCP stdio JSON-RPC 2.0 (NDJSON + Content-Length 입력)
+│   ├── tools/            # analyze_address · lease_risk · checklist · contract · stats
+│   ├── adapters/         # trait + 라이브 HTTP 어댑터(geocode, molit, transit, school) + mock
+│   ├── report/           # 마크다운·JSON 포맷터 (원화·거리 표기 등)
+│   ├── util/             # xml · cache(TTL) · retry(지수 백오프) · ratelimit · date · ics · urlenc
+│   ├── json.rs           # 자체 JSON 파서·직렬화기
+│   └── error.rs          # AppError + 상태(ok/partial/failed/unconfigured)
 ├── tests/
-├── .github/workflows/
-├── README.md
-└── README.en.md
+│   ├── stdio.rs          # 실제 바이너리 stdio 핸드셰이크·도구 호출 통합 테스트
+│   └── live_api.rs       # 실제 API 키 필요 — #[ignore] 분리
+├── python/README.md      # (선택) Python 보조 모듈 안내 — v0.1.0은 번들하지 않음
+├── docs/
+│   ├── data-sources.md   # 공식 API 조사·비교·한도·약관·공식 링크
+│   ├── decisions.md      # 설계 결정 (rmcp 대신 순수 Rust인 이유 포함)
+│   ├── tools.md          # 도구 입출력 스키마 레퍼런스
+│   └── original-prompt.md# 원래 README의 설계 프롬프트 원문 보관
+└── ci/ci.yml             # GitHub Actions (fmt·clippy·test·musl 빌드)
 ```
 
-# README 요구사항
-- 맨 위에 한 줄 설명, 데모 GIF 자리(placeholder), 복사해서 쓰는 설치 명령.
-- API 키 발급 방법을 단계별로 안내.
-- Claude Desktop, Claude Code, Cursor 설정 예시.
-- 사용 예시 질문 3개와 실제 출력 예시.
-- "한계와 면책" 섹션: 데이터 지연, 조회 실패 가능성, 법률·재정 판단 대체 불가.
-- 영문 README 병행.
-- GitHub topics 제안: mcp, mcp-server, rust, korea, real-estate, moving, public-data.
+- **왜 공식 `rmcp` 3.17.1 대신 순수 Rust인가**: 이 저장소를 만든 환경에 C 컴파일러가 없어 proc-macro·build-script 크레이트(rmcp→tokio·serde·schemars)를 컴파일할 수 없었고, 기존 23개 Rust CLI 저장소와 같은 "의존성 0·정적 musl·즉시 빌드" 규칙을 따랐습니다. MCP stdio 규약에 필요한 요청 4개는 직접 구현해 테스트로 덮었고, `rmcp` 전환 옵션과 대가(진행 알림·HTTP 전송 등 미구현)를 [docs/decisions.md](docs/decisions.md) D1에 정직하게 적었습니다.
+- HTTP는 시스템 `curl` 하위 프로세스(타임아웃·지수 백오프 재시도·전역 호출 간격 제한·TTL 메모리 캐시). API 키는 환경변수에서만 읽고 질의문자열을 지운 URL만 오류에 남깁니다.
 
-# 작업 순서
-1. 먼저 (a) 사용할 API 후보와 약관·호출 제한, (b) rmcp 최신 사용법 확인 결과, (c) Python 보조 모듈을 둘지 여부와 근거를 정리한 구현 계획을 보여 준다. 내 확인을 받은 뒤 구현한다.
-2. Rust 프로젝트 골격과 `analyze_address`를 먼저 끝까지 구현하고 동작 확인 후 나머지 도구를 추가한다.
-3. 각 단계마다 테스트와 clippy를 실행하고 결과를 보고한다.
-4. 불확실한 부분은 추측하지 말고 질문한다.
-````
+## 한계와 면책
 
-`npx`로 설치하게 하려면 Rust 바이너리를 npm 패키지로 감싸는 별도 작업이 필요합니다. 프롬프트에는 "조사해서 제안"하는 항목으로 넣었으니, 에이전트의 1단계 계획에서 방법을 확인하세요. `cargo install`과 GitHub Releases 바이너리만으로 시작해도 충분합니다.
+- **참고용이며 법률·재정 판단을 대체하지 않습니다.** 계약·대출·세금 결정 전 공적 서류와 전문가 확인을 받으세요.
+- **등기부등본은 조회하지 않습니다.** 근저당권·가압류·신탁등기·선순위 임차인·미납 세금은 `check_lease_risk`의 "직접 확인 항목"을 직접 확인해야 합니다.
+- **데이터 지연**: 실거래가는 신고 지연으로 최근 1~2개월이 과소 반영될 수 있고, 계약 해제 건은 제외했습니다. 실거래가는 **시군구(법정동코드 앞 5자리) 단위** 공개라서 특정 단지가 아닌 같은 시군구·법정동 전체 통계입니다(동 단위 매매 3건 이상이면 동 단위를 대표값으로 사용).
+- **조회 실패 가능성**: API 활용신청 지연(403/코드 30), 일일 한도(공공데이터포털 개발계정 10,000/일, V-World 40,000/일, Kakao 무료 쿼터), 네트워크 오류로 일부·전체 섹션이 실패할 수 있습니다. 이때 도구는 절대 "없음"으로 포장하지 않고 `failed`/`partial`/`unconfigured`와 사유를 표시합니다.
+- **거리·학군 근사**: 거리는 직선거리, 도보 시간은 약 4km/h 가정의 올림 값입니다. 학교는 **배정 학구(통학구역)가 아니라 반경 내 학교 목록**입니다. 지하철 노선(호선) 정보는 Kakao 카테고리 응답에 없어 제공하지 않습니다.
+- **계약서 조항 검토는 v0.1.0에서 비활성**입니다(법령 MCP·Python 보조 미연결). 키워드 사전 점검은 법률 자문이 아닙니다.
+- **검증 범위**: 단위 테스트 116개·stdio 통합 테스트 3개·clippy·fmt는 전부 통과했지만, **실제 API 키로의 라이브 호출은 이 환경에 키가 없어 미검증**입니다. `tests/live_api.rs`(6개, `#[ignore]`)를 키가 있는 환경에서 실행해 확인하세요.
+- **Windows/macOS 바이너리**: v0.1.0 릴리스에는 Linux x86_64(musl) 정적 바이너리만 첨부했습니다. 소스는 표준 라이브러리와 `curl`만 써서 다른 OS에서도 `cargo build --release`로 빌드됩니다.
+
+## 개발·테스트
+
+```bash
+cargo fmt --check
+cargo clippy --all-targets -- -D warnings
+cargo test                                  # 116 단위 + 3 stdio 통합 (+6 ignored)
+# 실제 API 키가 있을 때만:
+VWORLD_API_KEY=... KAKAO_REST_API_KEY=... DATA_GO_KR_API_KEY=... \
+  cargo test --test live_api -- --ignored --nocapture
+cargo build --release --target x86_64-unknown-linux-musl
+```
+
+## GitHub topics 제안
+
+`mcp`, `mcp-server`, `rust`, `korea`, `real-estate`, `moving`, `public-data`
+
+(리포 설정은 GitHub 웹 UI 또는 `gh repo edit --add-topic` 으로 추가 — 브랜치·태그 푸시 권한과 별개로 웹 UI 수동 설정이 필요할 수 있습니다.)
+
+## 라이선스
+
+MIT © 2026 Taeyoon Kim. 자세한 데이터 출처·한도·약관은 [docs/data-sources.md](docs/data-sources.md)를 참고하세요.
